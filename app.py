@@ -167,7 +167,10 @@ def parse_legacy_catalog_json(raw_json):
     for idx, m in enumerate(item_pattern):
         name, sec, c_start, c_end = m.group(1), m.group(2), int(m.group(3)), int(m.group(4))
         page_str = f"型錄 P.{c_start}" if c_start == c_end else f"型錄 P.{c_start}-{c_end}"
-        img_url = f"https://netlify.app{str(c_start).zfill(3)}.jpg"
+        page_key = str(c_start).zfill(3)
+        img_map = raw_json.get("imgMap", {})
+        img_url = img_map.get(page_key, f"https://netlify.app{page_key}.jpg")
+
         prod_obj = {
             "id": f"legacy-{idx}-{c_start}",
             "name": name,
