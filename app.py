@@ -6,6 +6,7 @@ import io
 import json
 import re
 import base64
+import urllib.request
 from datetime import datetime
 
 st.set_page_config(
@@ -112,6 +113,24 @@ DEFAULT_DATA = {
 if "catalog" not in st.session_state:
     st.session_state.catalog = json.loads(json.dumps(DEFAULT_DATA))
 
+@st.cache_data(show_spinner=False)
+def fetch_image_as_base64(url):
+    if not url or not url.startswith("http"):
+        return url
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Referer": "https://grand-lokum-d0e752.netlify.app/"
+            }
+        )
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = resp.read()
+            b64 = base64.b64encode(data).decode("utf-8")
+            return f"data:image/jpeg;base64,{b64}"
+    except Exception:
+        return url
 def parse_legacy_catalog_json(raw_json):
     scripts = raw_json.get("scripts", [])
     full_script = "\n".join(scripts)
@@ -148,7 +167,6 @@ def parse_legacy_catalog_json(raw_json):
     for idx, m in enumerate(item_pattern):
         name, sec, c_start, c_end = m.group(1), m.group(2), int(m.group(3)), int(m.group(4))
         page_str = f"型錄 P.{c_start}" if c_start == c_end else f"型錄 P.{c_start}-{c_end}"
-        # 正確對應原網站三位數頁碼圖片路徑 (例如 011.jpg)
         img_url = f"https://netlify.app{str(c_start).zfill(3)}.jpg"
         prod_obj = {
             "id": f"legacy-{idx}-{c_start}",
@@ -229,7 +247,6 @@ def show_scan_dialog(prod, cat_title):
     with col_img:
         c_start = prod.get("catStart")
         c_end = prod.get("catEnd")
-        # 若為多頁型錄系列，提供頁碼滑桿可翻閱每一頁型錄
         if c_start and c_end and c_end > c_start:
             selected_page = st.slider(
                 "📖 翻閱此系列型錄內頁（頁碼）",
@@ -239,9 +256,9 @@ def show_scan_dialog(prod, cat_title):
                 key=f"slider_{prod['id']}"
             )
             display_img = f"https://netlify.app{str(selected_page).zfill(3)}.jpg"
-            st.image(display_img, caption=f"第 {selected_page} 頁", use_container_width=True)
+            st.image(fetch_image_as_base64(display_img), caption=f"第 {selected_page} 頁", use_container_width=True)
         elif prod.get("image"):
-            st.image(prod["image"], use_container_width=True)
+            st.image(fetch_image_as_base64(prod["image"]), use_container_width=True)
         else:
             st.info("此產品尚未上傳圖片")
 
@@ -250,7 +267,6 @@ def show_scan_dialog(prod, cat_title):
 
     with col_bar:
         st.markdown("#### ▌│█│▌ 專屬掃碼打單區")
-        # 優先顯示使用者手動上傳的現成條碼圖片
         if prod.get("barcode_image"):
             st.markdown("""
             <div style="background:#ffffff; border:2px solid #0f172a; border-radius:10px; padding:14px; text-align:center;">
@@ -406,7 +422,7 @@ def render_product_grid(products, cat_id, cat_title, key_prefix=""):
         with cols[idx % 3]:
             with st.container(border=True):
                 if prod.get("image"):
-                    st.image(prod["image"], use_container_width=True)
+                    st.image(fetch_image_as_base64(prod["image"]), use_container_width=True)
                 else:
                     st.markdown("<div style='height:140px;background:#f1f5f9;display:flex;align-items:center;justify-content:center;color:#94a3b8;border-radius:6px;'>尚無產品圖片</div>", unsafe_allow_html=True)
 
@@ -515,7 +531,7 @@ if not keyword:
                 with cols[idx % 3]:
                     with st.container(border=True):
                         if prod.get("image"):
-                            st.image(prod["image"], use_container_width=True)
+                            st.image(fetch_image_as_base64(prod["image"]), use_container_width=True)
                         st.markdown(f"**{prod['name']}**")
                         st.write("")
                         if st.button("🔍 檢視與掃碼", key=f"fav_scan_{prod['id']}", type="primary", use_container_width=True):
