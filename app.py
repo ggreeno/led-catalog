@@ -210,22 +210,42 @@ def parse_legacy_catalog_json(raw_json):
         "company_name": st.session_state.catalog.get("company_name", "福佳企業行"),
         "categories": final_cats
     }
-# 自動讀取 GitHub 倉庫內的 catalog_data.json（讓手機與電腦都能直接顯示圖片）
-if "loaded_from_github" not in st.session_state:
-    import os
-    if os.path.exists("catalog_data.json"):
+# 從 GitHub 雲端即時讀取最新 catalog_data.json
+def load_from_github_cloud():
+    if "GITHUB_TOKEN" in st.secrets and "GITHUB_REPO" in st.secrets:
         try:
-            with open("catalog_data.json", "r", encoding="utf-8") as f:
-                disk_data = json.load(f)
-            if "scripts" in disk_data:
-                converted = parse_legacy_catalog_json(disk_data)
-                if converted and converted["categories"]:
-                    st.session_state.catalog = converted
-            elif "categories" in disk_data:
-                st.session_state.catalog = disk_data
+            token = st.secrets["GITHUB_TOKEN"]
+            repo = st.secrets["GITHUB_REPO"]
+            api_url = f"https://github.com{repo}/contents/catalog_data.json"
+            req = urllib.request.Request(
+                api_url,
+                headers={
+                    "Authorization": f"token {token}",
+                    "Accept": "application/vnd.github.v3.raw",
+                    "User-Agent": "Streamlit-Catalog-Load"
+                }
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                return json.loads(resp.read().decode("utf-8"))
         except Exception:
             pass
+    import os
+    if os.path.exists("catalog_data.json"):
+        with open("catalog_data.json", "r", encoding="utf-8") as f:
+            return json.load(f)
+    return None
+
+if "loaded_from_github" not in st.session_state:
+    cloud_data = load_from_github_cloud()
+    if cloud_data:
+        if "scripts" in cloud_data:
+            converted = parse_legacy_catalog_json(cloud_data)
+            if converted and converted["categories"]:
+                st.session_state.catalog = converted
+        elif "categories" in cloud_data:
+            st.session_state.catalog = cloud_data
     st.session_state.loaded_from_github = True
+
 # 自動將最新資料同步寫回 GitHub 的 catalog_data.json
 def sync_to_github():
     if "GITHUB_TOKEN" not in st.secrets or "GITHUB_REPO" not in st.secrets:
@@ -441,7 +461,12 @@ with st.sidebar:
                         st.error("請務必填寫「產品名稱」！")
 
     st.divider()
-    st.subheader("📥 匯入原網站資料 / 備份還原")
+    if st.button("🔄 立即從雲端同步最新資料", use_container_width=True):
+        if "loaded_from_github" in st.session_state:
+            del st.session_state["loaded_from_github"]
+        st.rerun()
+
+
     st.caption("支援直接上傳原網站匯出的 `old_catalog_data.json`，或本系統下載的備份檔。")
 
     uploaded_backup = st.file_uploader("選擇 .json 檔案", type=["json"])
