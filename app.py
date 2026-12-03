@@ -226,6 +226,51 @@ if "loaded_from_github" not in st.session_state:
         except Exception:
             pass
     st.session_state.loaded_from_github = True
+# 自動將最新資料同步寫回 GitHub 的 catalog_data.json
+def sync_to_github():
+    if "GITHUB_TOKEN" not in st.secrets or "GITHUB_REPO" not in st.secrets:
+        return False, "尚未設定 Streamlit Secrets 雲端鑰匙"
+    try:
+        token = st.secrets["GITHUB_TOKEN"]
+        repo = st.secrets["GITHUB_REPO"]
+        api_url = f"https://github.com{repo}/contents/catalog_data.json"
+        headers = {
+            "Authorization": f"token {token}",
+            "Accept": "application/vnd.github.v3+json",
+            "User-Agent": "Streamlit-Catalog-Sync"
+        }
+        # 先取得舊檔案的 sha 編號（覆蓋更新必須提供 sha）
+        sha = None
+        try:
+            req_get = urllib.request.Request(api_url, headers=headers)
+            with urllib.request.urlopen(req_get, timeout=8) as resp:
+                info = json.loads(resp.read().decode("utf-8"))
+                sha = info.get("sha")
+        except Exception:
+            pass
+
+        json_str = json.dumps(st.session_state.catalog, ensure_ascii=False, indent=2)
+        b64_content = base64.b64encode(json_str.encode("utf-8")).decode("utf-8")
+        payload = {
+            "message": f"Auto sync catalog {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+            "content": b64_content
+        }
+        if sha:
+            payload["sha"] = sha
+
+        req_put = urllib.request.Request(
+            api_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="PUT"
+        )
+        with urllib.request.urlopen(req_put, timeout=12) as resp:
+            if resp.status in (200, 201):
+                return True, "✅ 已自動同步至雲端（其他裝置重新整理即可看到）！"
+            return False, f"同步失敗狀態碼：{resp.status}"
+    except Exception as e:
+        return False, f"雲端同步失敗：{e}"
+
 
 
 def generate_barcode_image(code_text):
@@ -347,7 +392,9 @@ with st.sidebar:
                         "title": new_cat_title.strip(),
                         "products": []
                     })
+                    sync_to_github()
                     st.rerun()
+
 
         st.subheader("➕ 新增產品與條碼")
         cat_options = {c["title"]: c["id"] for c in st.session_state.catalog["categories"]}
@@ -385,7 +432,11 @@ with st.sidebar:
                                     "fav": False
                                 })
                         st.success("已成功新增產品！")
+                        ok, msg = sync_to_github()
+                        if ok: st.toast(msg)
+                        else: st.warning(msg)
                         st.rerun()
+
                     else:
                         st.error("請務必填寫「產品名稱」！")
 
@@ -467,7 +518,9 @@ def render_product_grid(products, cat_id, cat_title, key_prefix=""):
                 star_text = "⭐ 已加入常用" if prod.get("fav") else "☆ 加入常用"
                 if st.button(star_text, key=f"{key_prefix}_fav_{cat_id}_{prod['id']}", use_container_width=True):
                     prod["fav"] = not prod.get("fav", False)
+                    sync_to_github()
                     st.rerun()
+
 
                 if edit_mode and key_prefix != "fav":
                     with st.expander("✏️ 編輯圖與條碼"):
@@ -495,12 +548,16 @@ def render_product_grid(products, cat_id, cat_title, key_prefix=""):
                                     prod["image"] = new_url.strip()
                                 if new_bar_file is not None:
                                     prod["barcode_image"] = image_file_to_base64(new_bar_file, max_size=700)
+                                ok, msg = sync_to_github()
+                                if ok: st.toast(msg)
+                                else: st.warning(msg)
                                 st.rerun()
                         with c_del:
                             if st.button("🗑️ 刪除", key=f"del_{prod['id']}", use_container_width=True):
                                 for c in st.session_state.catalog["categories"]:
                                     if c["id"] == cat_id:
                                         c["products"] = [p for p in c["products"] if p["id"] != prod["id"]]
+                                sync_to_github()        
                                 st.rerun()
 
 for cat in st.session_state.catalog["categories"]:
@@ -530,7 +587,9 @@ for cat in st.session_state.catalog["categories"]:
                 st.write("")
                 if st.button("🗑️ 刪除此分類", key=f"del_cat_{cat['id']}", use_container_width=True):
                     st.session_state.catalog["categories"] = [c for c in st.session_state.catalog["categories"] if c["id"] != cat["id"]]
+                    sync_to_github()
                     st.rerun()
+
 
         if filtered:
             render_product_grid(filtered, cat["id"], cat["title"], key_prefix="main")
