@@ -1,20 +1,19 @@
 import streamlit as st
 import barcode
 from barcode.writer import ImageWriter
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 import io
 import json
+import re
 import base64
 from datetime import datetime
 
-# 設定網頁標題與寬版版面
 st.set_page_config(
     page_title="舞光 DANCELiGHT LED 電子型錄與掃碼系統",
     page_icon="💡",
     layout="wide"
 )
 
-# 自訂 CSS 還原深色導覽列、亮橘色展開列與掃碼高對比卡片
 st.markdown("""
 <style>
     .main-header {
@@ -37,14 +36,6 @@ st.markdown("""
         display: inline-block;
         margin-bottom: 4px;
     }
-    .product-card {
-        border: 1px solid #e2e8f0;
-        border-radius: 10px;
-        padding: 14px;
-        background-color: #ffffff;
-        box-shadow: 0 2px 6px rgba(0,0,0,0.04);
-        margin-bottom: 14px;
-    }
     .page-tag {
         background: #fff1eb;
         color: #f26522;
@@ -63,7 +54,6 @@ st.markdown("""
         border-radius: 4px;
         font-weight: 600;
     }
-    /* 讓展開區塊標題更醒目 */
     div[data-testid="stExpander"] details summary {
         background-color: #fff1eb;
         border-radius: 8px;
@@ -78,83 +68,124 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# 預設初始資料
 DEFAULT_DATA = {
     "company_name": "福佳企業行",
     "categories": [
         {
-            "id": "cat-1",
+            "id": "cat-commercial",
             "title": "🏬 商業空間照明",
             "products": [
                 {
-                    "id": "p-101",
-                    "name": "磁吸軌道燈系列（泛光/格柵/投射）",
-                    "code": "LED-MAG20W",
-                    "page": "型錄 P.11-26",
-                    "image": "https://unsplash.com",
-                    "fav": True
-                },
-                {
-                    "id": "p-102",
-                    "name": "柔性軌道燈組",
-                    "code": "LED-FLEX15W",
-                    "page": "型錄 P.27-32",
-                    "image": "https://unsplash.com",
-                    "fav": False
-                }
-            ]
-        },
-        {
-            "id": "cat-2",
-            "title": "🌿 戶外照明",
-            "products": [
-                {
                     "id": "p-201",
-                    "name": "舞光感應投射燈ODSEFL30D/65K",
+                    "name": "舞光感應投射燈ODSEFL30D/65K（範例）",
                     "code": "JEODSEFL30",
-                    "page": "戶外防水系列",
+                    "page": "型錄範例",
+                    "aliases": "",
                     "image": "https://unsplash.com",
                     "fav": True
                 }
             ]
         },
-        {
-            "id": "cat-3",
-            "title": "🏠 居家照明",
-            "products": [
-                {
-                    "id": "p-301",
-                    "name": "星鑽調光吸頂燈 50W",
-                    "code": "LED-CEIL50D",
-                    "page": "居家主燈系列",
-                    "image": "https://unsplash.com",
-                    "fav": False
-                }
-            ]
-        },
-        {"id": "cat-4", "title": "🏢 工廠辦公照明", "products": []},
-        {"id": "cat-5", "title": "💡 智慧照明", "products": []},
-        {"id": "cat-6", "title": "☀️ 光源類照明", "products": []},
-        {"id": "cat-7", "title": "🔧 配件產品", "products": []}
+        {"id": "cat-home", "title": "🏠 居家照明", "products": []},
+        {"id": "cat-industrial", "title": "🏢 工廠辦公照明", "products": []},
+        {"id": "cat-smart", "title": "💡 智慧照明", "products": []},
+        {"id": "cat-outdoor", "title": "🌿 戶外照明", "products": []},
+        {"id": "cat-bulb", "title": "☀️ 光源類照明", "products": []},
+        {"id": "cat-accessory", "title": "🔧 配件產品", "products": []}
     ]
 }
 
-# 初始化 Session State
 if "catalog" not in st.session_state:
     st.session_state.catalog = json.loads(json.dumps(DEFAULT_DATA))
-if "selected_product" not in st.session_state:
-    st.session_state.selected_product = None
 
-# 生成高對比、附充足留白 (Quiet Zone) 的 Code 128 條碼圖片
-def generate_barcode_image(code_text, company_name, prod_name):
+# 解析舊網站匯出的 old_catalog_data.json
+def parse_legacy_catalog_json(raw_json):
+    scripts = raw_json.get("scripts", [])
+    full_script = "\n".join(scripts)
+    if "ALL_ITEMS" not in full_script:
+        return None
+
+    section_map = {
+        "commercial": ("cat-commercial", "🏬 商業空間照明"),
+        "home": ("cat-home", "🏠 居家照明"),
+        "industrial": ("cat-industrial", "🏢 工廠辦公照明"),
+        "smart": ("cat-smart", "💡 智慧照明"),
+        "outdoor": ("cat-outdoor", "🌿 戶外照明"),
+        "bulb": ("cat-bulb", "☀️ 光源類照明"),
+        "accessory": ("cat-accessory", "🔧 配件產品")
+    }
+
+    categories_dict = {
+        sec: {"id": cid, "title": title, "products": []}
+        for sec, (cid, title) in section_map.items()
+    }
+
+    # 擷取 ALL_ITEMS 中的項目
+    items_match = re.search(r"ALL_ITEMS\s*=\s*\[(.*?)\];", full_script, re.DOTALL)
+    if not items_match:
+        return None
+
+    items_block = items_match.group(1)
+    item_pattern = re.finditer(
+        r'name:\s*["\'](.*?)["\'].*?section:\s*["\'](.*?)["\'].*?catStart:\s*(\d+).*?catEnd:\s*(\d+)',
+        items_block,
+        re.DOTALL
+    )
+
+    all_parsed_items = []
+    for idx, m in enumerate(item_pattern):
+        name, sec, c_start, c_end = m.group(1), m.group(2), int(m.group(3)), int(m.group(4))
+        page_str = f"型錄 P.{c_start}" if c_start == c_end else f"型錄 P.{c_start}-{c_end}"
+        # 嘗試對應原網站頁面預覽圖路徑
+        img_url = f"https://netlify.app{str(c_start).zfill(3)}.jpg"
+        prod_obj = {
+            "id": f"legacy-{idx}-{c_start}",
+            "name": name,
+            "code": f"P{c_start}-{c_end}",
+            "page": page_str,
+            "catStart": c_start,
+            "catEnd": c_end,
+            "aliases": "",
+            "image": img_url,
+            "fav": False
+        }
+        all_parsed_items.append(prod_obj)
+        if sec not in categories_dict:
+            categories_dict[sec] = {"id": f"cat-{sec}", "title": f"📁 {sec}", "products": []}
+        categories_dict[sec]["products"].append(prod_obj)
+
+    # 擷取 ALIASES 單品別名並自動掛載到對應頁碼的系列下，方便搜尋
+    aliases_match = re.search(r"ALIASES\s*=\s*\[(.*?)\];", full_script, re.DOTALL)
+    if aliases_match:
+        alias_pattern = re.finditer(
+            r'name:\s*["\'](.*?)["\'].*?pages:\s*\[([\d,\s]+)\]',
+            aliases_match.group(1),
+            re.DOTALL
+        )
+        for am in alias_pattern:
+            a_name = am.group(1)
+            pages = [int(x.strip()) for x in am.group(2).split(",") if x.strip().isdigit()]
+            for p_num in pages:
+                for prod in all_parsed_items:
+                    if prod["catStart"] <= p_num <= prod["catEnd"]:
+                        existing = prod.get("aliases", "")
+                        if a_name not in existing:
+                            prod["aliases"] = (existing + "、" + a_name).strip("、")
+
+    final_cats = [c for c in categories_dict.values() if len(c["products"]) > 0]
+    return {
+        "company_name": st.session_state.catalog.get("company_name", "福佳企業行"),
+        "categories": final_cats
+    }
+
+def generate_barcode_image(code_text):
     try:
         CODE128 = barcode.get_barcode_class('code128')
         writer = ImageWriter()
-        # 設定高解析度與足夠寬度，避免螢幕掃描糊在一起
         options = {
             'module_width': 0.42,
             'module_height': 18.0,
-            'quiet_zone': 8.0,     # 充足左右留白區
+            'quiet_zone': 8.0,
             'font_size': 14,
             'text_distance': 6.0,
             'background': 'white',
@@ -164,12 +195,10 @@ def generate_barcode_image(code_text, company_name, prod_name):
         rv = io.BytesIO()
         CODE128(code_text, writer=writer).write(rv, options=options)
         rv.seek(0)
-        bar_img = Image.open(rv).convert("RGB")
-        return bar_img
-    except Exception as e:
+        return Image.open(rv).convert("RGB")
+    except Exception:
         return None
 
-# 將上傳的本機圖片壓縮並轉為 Base64 字串（方便存進 JSON 備份檔）
 def image_file_to_base64(uploaded_file):
     img = Image.open(uploaded_file).convert("RGB")
     img.thumbnail((800, 800))
@@ -178,17 +207,21 @@ def image_file_to_base64(uploaded_file):
     b64_str = base64.b64encode(buf.getvalue()).decode("utf-8")
     return f"data:image/jpeg;base64,{b64_str}"
 
-# 大圖與條碼掃描彈出視窗 (Dialog)
 @st.dialog("🔍 產品確認與螢幕條碼掃描", width="large")
 def show_scan_dialog(prod, cat_title):
-    st.caption(f"分類：{cat_title}")
+    st.caption(f"分類：{cat_title} ｜ {prod.get('page', '')}")
     col_img, col_bar = st.columns([1.1, 1])
 
     with col_img:
         if prod.get("image"):
-            st.image(prod["image"], use_container_width=True)
+            try:
+                st.image(prod["image"], use_container_width=True)
+            except Exception:
+                st.info("圖片載入失敗，可開啟「編輯模式」更換為本機照片或新網址。")
         else:
             st.info("此產品尚未上傳圖片")
+        if prod.get("aliases"):
+            st.caption(f"📌 包含單品：{prod['aliases']}")
 
     with col_bar:
         st.markdown(f"""
@@ -198,7 +231,7 @@ def show_scan_dialog(prod, cat_title):
             </div>
         """, unsafe_allow_html=True)
 
-        bar_img = generate_barcode_image(prod["code"], st.session_state.catalog["company_name"], prod["name"])
+        bar_img = generate_barcode_image(prod["code"])
         if bar_img:
             st.image(bar_img, use_container_width=True)
         else:
@@ -215,7 +248,6 @@ def show_scan_dialog(prod, cat_title):
         st.code(prod["code"], language=None)
         st.success("💡 **掃碼提示**：請確認電腦輸入法已切換為「英數半形」，並將條碼槍對準上方白底條碼處掃描。")
 
-# --- 頂部標題列 ---
 st.markdown(f"""
 <div class="main-header">
     <div>
@@ -226,10 +258,9 @@ st.markdown(f"""
 </div>
 """, unsafe_allow_html=True)
 
-# --- 側邊欄：編輯管理與備份還原 ---
 with st.sidebar:
-    st.header("⚙️ 型錄管理與設定")
-    edit_mode = st.toggle("✏️ 開啟編輯模式（新增/更換圖與條碼）", value=False)
+    st.header("⚙️ 型錄管理與資料匯入")
+    edit_mode = st.toggle("✏️ 開啟編輯模式（更換圖與條碼）", value=False)
 
     if edit_mode:
         st.divider()
@@ -239,7 +270,7 @@ with st.sidebar:
 
         st.subheader("➕ 新增主分類")
         with st.form("add_cat_form", clear_on_submit=True):
-            new_cat_title = st.text_input("分類名稱（可加 Emoji）", placeholder="例如：💡 軌道燈專區")
+            new_cat_title = st.text_input("分類名稱", placeholder="例如：💡 軌道燈專區")
             if st.form_submit_button("建立分類", use_container_width=True):
                 if new_cat_title.strip():
                     st.session_state.catalog["categories"].append({
@@ -256,7 +287,7 @@ with st.sidebar:
                 target_cat_name = st.selectbox("選擇所屬分類", list(cat_options.keys()))
                 p_name = st.text_input("產品名稱 / 規格", placeholder="例如：舞光感應投射燈ODSEFL30D/65K")
                 p_code = st.text_input("掃碼料號（英數字）", placeholder="例如：JEODSEFL30")
-                p_page = st.text_input("型錄頁碼 / 備註（選填）", placeholder="例如：型錄 P.11-26")
+                p_page = st.text_input("型錄頁碼 / 備註", placeholder="例如：型錄 P.11-26")
                 p_img_url = st.text_input("圖片網址（與下方上傳二擇一）", placeholder="https://...")
                 p_img_file = st.file_uploader("或直接上傳產品照片", type=["png", "jpg", "jpeg", "webp"])
 
@@ -273,6 +304,7 @@ with st.sidebar:
                                     "name": p_name.strip(),
                                     "code": p_code.strip(),
                                     "page": p_page.strip(),
+                                    "aliases": "",
                                     "image": final_img,
                                     "fav": False
                                 })
@@ -282,49 +314,63 @@ with st.sidebar:
                         st.error("請務必填寫「產品名稱」與「掃碼料號」！")
 
     st.divider()
-    st.subheader("💾 年度資料備份與還原")
-    st.caption("每年更新產品後，請下載備份檔保存；下次開啟或換電腦時直接匯入即可還原。")
+    st.subheader("📥 匯入原網站資料 / 備份還原")
+    st.caption("支援直接上傳原網站匯出的 `old_catalog_data.json`，或本系統下載的備份檔。")
 
+    uploaded_backup = st.file_uploader("選擇 .json 檔案", type=["json"])
+    if uploaded_backup is not None:
+        if st.button("🚀 立即匯入並轉換資料", type="primary", use_container_width=True):
+            try:
+                loaded = json.load(uploaded_backup)
+                if "scripts" in loaded:
+                    converted = parse_legacy_catalog_json(loaded)
+                    if converted and converted["categories"]:
+                        st.session_state.catalog = converted
+                        total_p = sum(len(c["products"]) for c in converted["categories"])
+                        st.success(f"成功從原網站匯入 {len(converted['categories'])} 大分類、共 {total_p} 項產品系列！")
+                        st.rerun()
+                    else:
+                        st.error("未能解析出產品資料，請確認檔案來源。")
+                elif "categories" in loaded:
+                    st.session_state.catalog = loaded
+                    st.success("備份資料還原成功！")
+                    st.rerun()
+                else:
+                    st.error("無法辨識的 JSON 格式。")
+            except Exception as e:
+                st.error(f"讀取失敗：{e}")
+
+    st.divider()
+    st.subheader("📤 下載最新備份檔")
     backup_json = json.dumps(st.session_state.catalog, ensure_ascii=False, indent=2)
     st.download_button(
-        label="📤 下載型錄備份檔 (.json)",
+        label="💾 下載型錄條碼備份 (.json)",
         data=backup_json,
         file_name=f"電子型錄條碼備份_{datetime.now().strftime('%Y%m%d')}.json",
         mime="application/json",
         use_container_width=True
     )
 
-    uploaded_backup = st.file_uploader("📥 匯入備份檔還原資料", type=["json"])
-    if uploaded_backup is not None:
-        if st.button("確認套用此備份檔", use_container_width=True):
-            try:
-                loaded = json.load(uploaded_backup)
-                if "categories" in loaded:
-                    st.session_state.catalog = loaded
-                    st.success("資料還原成功！")
-                    st.rerun()
-            except Exception:
-                st.error("檔案格式錯誤，請確認為本系統匯出的 .json 檔。")
-
-# --- 主畫面搜尋列 ---
 col_search, col_expand = st.columns([4, 1])
 with col_search:
-    keyword = st.text_input("🔍 搜尋產品（輸入部分字即可，如：投射燈、JEODSEFL30、P.11）", "").strip().lower()
+    keyword = st.text_input("🔍 搜尋產品（支援系列名、單品別名如「晨光」、條碼料號或頁碼）", "").strip().lower()
 with col_expand:
     st.write("")
     st.write("")
-    expand_all = st.checkbox("全部展開", value=True)
+    expand_all = st.checkbox("全部展開", value=False)
 
-# --- 產品卡片渲染函式 ---
 def render_product_grid(products, cat_id, cat_title, key_prefix=""):
     cols = st.columns(3)
     for idx, prod in enumerate(products):
         with cols[idx % 3]:
             with st.container(border=True):
                 if prod.get("image"):
-                    st.image(prod["image"], use_container_width=True)
+                    try:
+                        st.image(prod["image"], use_container_width=True)
+                    except Exception:
+                        st.markdown("<div style='height:140px;background:#f1f5f9;display:flex;align-items:center;justify-content:center;color:#94a3b8;border-radius:6px;'>圖片路徑需更新</div>", unsafe_allow_html=True)
                 else:
-                    st.markdown("<div style='height:160px;background:#f1f5f9;display:flex;align-items:center;justify-content:center;color:#94a3b8;border-radius:6px;'>尚無產品圖片</div>", unsafe_allow_html=True)
+                    st.markdown("<div style='height:140px;background:#f1f5f9;display:flex;align-items:center;justify-content:center;color:#94a3b8;border-radius:6px;'>尚無產品圖片</div>", unsafe_allow_html=True)
 
                 st.markdown(f"**{prod['name']}**")
                 meta_html = ""
@@ -332,7 +378,11 @@ def render_product_grid(products, cat_id, cat_title, key_prefix=""):
                     meta_html += f"<span class='page-tag'>{prod['page']}</span> "
                 meta_html += f"<span class='code-tag'>{prod['code']}</span>"
                 st.markdown(meta_html, unsafe_allow_html=True)
-                st.write("")
+
+                if prod.get("aliases"):
+                    st.caption(f"相關款式：{prod['aliases'][:45]}{'...' if len(prod['aliases']) > 45 else ''}")
+                else:
+                    st.write("")
 
                 b_col1, b_col2 = st.columns([3, 1])
                 with b_col1:
@@ -344,7 +394,6 @@ def render_product_grid(products, cat_id, cat_title, key_prefix=""):
                         prod["fav"] = not prod.get("fav", False)
                         st.rerun()
 
-                # 編輯模式：可直接更換圖片、修改條碼或刪除
                 if edit_mode and key_prefix != "fav":
                     with st.expander("✏️ 更換圖片 / 修改條碼"):
                         new_name = st.text_input("產品名稱", value=prod["name"], key=f"en_{prod['id']}")
@@ -371,7 +420,6 @@ def render_product_grid(products, cat_id, cat_title, key_prefix=""):
                                         c["products"] = [p for p in c["products"] if p["id"] != prod["id"]]
                                 st.rerun()
 
-# --- 顯示所有主分類 ---
 for cat in st.session_state.catalog["categories"]:
     filtered = [
         p for p in cat["products"]
@@ -379,6 +427,7 @@ for cat in st.session_state.catalog["categories"]:
             keyword in p["name"].lower() or
             keyword in p["code"].lower() or
             keyword in p.get("page", "").lower() or
+            keyword in p.get("aliases", "").lower() or
             keyword in cat["title"].lower()
         )
     ]
@@ -403,9 +452,8 @@ for cat in st.session_state.catalog["categories"]:
         if filtered:
             render_product_grid(filtered, cat["id"], cat["title"], key_prefix="main")
         else:
-            st.info("此分類目前尚無產品，請開啟左側「編輯模式」新增產品。")
+            st.info("此分類目前尚無產品，請開啟左側「編輯模式」或匯入舊網站 JSON 檔。")
 
-# --- 底部「常用項目」快速打單區 ---
 if not keyword:
     fav_list = []
     for cat in st.session_state.catalog["categories"]:
@@ -420,7 +468,10 @@ if not keyword:
                 with cols[idx % 3]:
                     with st.container(border=True):
                         if prod.get("image"):
-                            st.image(prod["image"], use_container_width=True)
+                            try:
+                                st.image(prod["image"], use_container_width=True)
+                            except Exception:
+                                pass
                         st.markdown(f"**{prod['name']}**")
                         st.markdown(f"<span class='code-tag'>{prod['code']}</span>", unsafe_allow_html=True)
                         st.write("")
