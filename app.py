@@ -25,6 +25,8 @@ st.markdown("""
         display: flex;
         justify-content: space-between;
         align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
     }
     .brand-badge {
         background: white;
@@ -54,6 +56,15 @@ st.markdown("""
         border-radius: 4px;
         font-weight: 600;
     }
+    .barcode-ready-tag {
+        background: #dcfce7;
+        color: #166534;
+        font-size: 12px;
+        font-weight: 700;
+        padding: 3px 8px;
+        border-radius: 4px;
+        display: inline-block;
+    }
     div[data-testid="stExpander"] details summary {
         background-color: #fff1eb;
         border-radius: 8px;
@@ -76,12 +87,15 @@ DEFAULT_DATA = {
             "title": "🏬 商業空間照明",
             "products": [
                 {
-                    "id": "p-201",
-                    "name": "舞光感應投射燈ODSEFL30D/65K（範例）",
-                    "code": "JEODSEFL30",
-                    "page": "型錄範例",
+                    "id": "p-demo-1",
+                    "name": "磁吸軌道燈",
+                    "code": "P11-26",
+                    "page": "型錄 P.11-26",
+                    "catStart": 11,
+                    "catEnd": 26,
                     "aliases": "",
-                    "image": "https://unsplash.com",
+                    "image": "https://netlify.app",
+                    "barcode_image": "",
                     "fav": True
                 }
             ]
@@ -98,7 +112,6 @@ DEFAULT_DATA = {
 if "catalog" not in st.session_state:
     st.session_state.catalog = json.loads(json.dumps(DEFAULT_DATA))
 
-# 解析舊網站匯出的 old_catalog_data.json
 def parse_legacy_catalog_json(raw_json):
     scripts = raw_json.get("scripts", [])
     full_script = "\n".join(scripts)
@@ -120,7 +133,6 @@ def parse_legacy_catalog_json(raw_json):
         for sec, (cid, title) in section_map.items()
     }
 
-    # 擷取 ALL_ITEMS 中的項目
     items_match = re.search(r"ALL_ITEMS\s*=\s*\[(.*?)\];", full_script, re.DOTALL)
     if not items_match:
         return None
@@ -136,17 +148,18 @@ def parse_legacy_catalog_json(raw_json):
     for idx, m in enumerate(item_pattern):
         name, sec, c_start, c_end = m.group(1), m.group(2), int(m.group(3)), int(m.group(4))
         page_str = f"型錄 P.{c_start}" if c_start == c_end else f"型錄 P.{c_start}-{c_end}"
-        # 嘗試對應原網站頁面預覽圖路徑
+        # 正確對應原網站三位數頁碼圖片路徑 (例如 011.jpg)
         img_url = f"https://netlify.app{str(c_start).zfill(3)}.jpg"
         prod_obj = {
             "id": f"legacy-{idx}-{c_start}",
             "name": name,
-            "code": f"P{c_start}-{c_end}",
+            "code": "",
             "page": page_str,
             "catStart": c_start,
             "catEnd": c_end,
             "aliases": "",
             "image": img_url,
+            "barcode_image": "",
             "fav": False
         }
         all_parsed_items.append(prod_obj)
@@ -154,7 +167,6 @@ def parse_legacy_catalog_json(raw_json):
             categories_dict[sec] = {"id": f"cat-{sec}", "title": f"📁 {sec}", "products": []}
         categories_dict[sec]["products"].append(prod_obj)
 
-    # 擷取 ALIASES 單品別名並自動掛載到對應頁碼的系列下，方便搜尋
     aliases_match = re.search(r"ALIASES\s*=\s*\[(.*?)\];", full_script, re.DOTALL)
     if aliases_match:
         alias_pattern = re.finditer(
@@ -179,6 +191,8 @@ def parse_legacy_catalog_json(raw_json):
     }
 
 def generate_barcode_image(code_text):
+    if not code_text or not code_text.strip():
+        return None
     try:
         CODE128 = barcode.get_barcode_class('code128')
         writer = ImageWriter()
@@ -193,74 +207,93 @@ def generate_barcode_image(code_text):
             'write_text': True
         }
         rv = io.BytesIO()
-        CODE128(code_text, writer=writer).write(rv, options=options)
+        CODE128(code_text.strip(), writer=writer).write(rv, options=options)
         rv.seek(0)
         return Image.open(rv).convert("RGB")
     except Exception:
         return None
 
-def image_file_to_base64(uploaded_file):
+def image_file_to_base64(uploaded_file, max_size=900):
     img = Image.open(uploaded_file).convert("RGB")
-    img.thumbnail((800, 800))
+    img.thumbnail((max_size, max_size))
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=82)
+    img.save(buf, format="JPEG", quality=88)
     b64_str = base64.b64encode(buf.getvalue()).decode("utf-8")
     return f"data:image/jpeg;base64,{b64_str}"
 
-@st.dialog("🔍 產品確認與螢幕條碼掃描", width="large")
+@st.dialog("🔍 型錄頁瀏覽與條碼掃描", width="large")
 def show_scan_dialog(prod, cat_title):
     st.caption(f"分類：{cat_title} ｜ {prod.get('page', '')}")
-    col_img, col_bar = st.columns([1.1, 1])
+    col_img, col_bar = st.columns([1.2, 1])
 
     with col_img:
-        if prod.get("image"):
-            try:
-                st.image(prod["image"], use_container_width=True)
-            except Exception:
-                st.info("圖片載入失敗，可開啟「編輯模式」更換為本機照片或新網址。")
+        c_start = prod.get("catStart")
+        c_end = prod.get("catEnd")
+        # 若為多頁型錄系列，提供頁碼滑桿可翻閱每一頁型錄
+        if c_start and c_end and c_end > c_start:
+            selected_page = st.slider(
+                "📖 翻閱此系列型錄內頁（頁碼）",
+                min_value=int(c_start),
+                max_value=int(c_end),
+                value=int(c_start),
+                key=f"slider_{prod['id']}"
+            )
+            display_img = f"https://netlify.app{str(selected_page).zfill(3)}.jpg"
+            st.image(display_img, caption=f"第 {selected_page} 頁", use_container_width=True)
+        elif prod.get("image"):
+            st.image(prod["image"], use_container_width=True)
         else:
             st.info("此產品尚未上傳圖片")
+
         if prod.get("aliases"):
-            st.caption(f"📌 包含單品：{prod['aliases']}")
+            st.caption(f"📌 本系列包含款式：{prod['aliases']}")
 
     with col_bar:
-        st.markdown(f"""
-        <div style="background:#ffffff; border:2px solid #0f172a; border-radius:10px; padding:18px; text-align:center;">
-            <div style="font-size:16px; font-weight:800; color:#000; margin-bottom:6px;">
-                {st.session_state.catalog['company_name']}
+        st.markdown("#### ▌│█│▌ 專屬掃碼打單區")
+        # 優先顯示使用者手動上傳的現成條碼圖片
+        if prod.get("barcode_image"):
+            st.markdown("""
+            <div style="background:#ffffff; border:2px solid #0f172a; border-radius:10px; padding:14px; text-align:center;">
+            """, unsafe_allow_html=True)
+            st.image(prod["barcode_image"], use_container_width=True)
+            st.markdown("</div>", unsafe_allow_html=True)
+            if prod.get("code"):
+                st.code(prod["code"], language=None)
+            st.success("💡 **掃碼提示**：請確認電腦輸入法已切換為「英數半形」，直接對準上方條碼圖片掃描即可。")
+        elif prod.get("code"):
+            st.markdown(f"""
+            <div style="background:#ffffff; border:2px solid #0f172a; border-radius:10px; padding:18px; text-align:center;">
+                <div style="font-size:16px; font-weight:800; color:#000; margin-bottom:6px;">
+                    {st.session_state.catalog['company_name']}
+                </div>
+            """, unsafe_allow_html=True)
+            bar_img = generate_barcode_image(prod["code"])
+            if bar_img:
+                st.image(bar_img, use_container_width=True)
+            st.markdown(f"""
+                <div style="font-size:15px; font-weight:700; color:#111; margin-top:6px;">
+                    {prod['name']}
+                </div>
             </div>
-        """, unsafe_allow_html=True)
-
-        bar_img = generate_barcode_image(prod["code"])
-        if bar_img:
-            st.image(bar_img, use_container_width=True)
+            """, unsafe_allow_html=True)
+            st.write("")
+            st.code(prod["code"], language=None)
+            st.success("💡 **掃碼提示**：請確認電腦輸入法已切換為「英數半形」，並將條碼槍對準上方白底條碼處掃描。")
         else:
-            st.error("條碼生成失敗，請確認料號僅含標準英數字與符號")
-
-        st.markdown(f"""
-            <div style="font-size:15px; font-weight:700; color:#111; margin-top:6px;">
-                {prod['name']}
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
-
-        st.write("")
-        st.code(prod["code"], language=None)
-        st.success("💡 **掃碼提示**：請確認電腦輸入法已切換為「英數半形」，並將條碼槍對準上方白底條碼處掃描。")
-
+            st.warning("⚠️ **此項目尚未設定條碼**\n\n請開啟左側「✏️ 編輯模式」，點選此產品下方的「✏️ 編輯圖與條碼」，即可**直接上傳你做好的條碼圖片**（或輸入料號自動生成）。")
 st.markdown(f"""
 <div class="main-header">
     <div>
         <div class="brand-badge">{st.session_state.catalog['company_name']} · 舞光 DANCELiGHT</div>
         <div style="font-size:20px; font-weight:800;">LED 電子型錄與掃碼打單系統</div>
     </div>
-    <div style="font-size:13px; color:#cbd5e1;">看圖找貨 ➔ 點擊顯示大條碼 ➔ 條碼槍秒刷打單</div>
+    <div style="font-size:13px; color:#cbd5e1;">看圖找貨 ➔ 點擊開啟大圖與條碼 ➔ 條碼槍秒刷打單</div>
 </div>
 """, unsafe_allow_html=True)
 
 with st.sidebar:
     st.header("⚙️ 型錄管理與資料匯入")
-    edit_mode = st.toggle("✏️ 開啟編輯模式（更換圖與條碼）", value=False)
+    edit_mode = st.toggle("✏️ 開啟編輯模式（上傳條碼/更換照片）", value=False)
 
     if edit_mode:
         st.divider()
@@ -286,16 +319,22 @@ with st.sidebar:
             with st.form("add_prod_form", clear_on_submit=True):
                 target_cat_name = st.selectbox("選擇所屬分類", list(cat_options.keys()))
                 p_name = st.text_input("產品名稱 / 規格", placeholder="例如：舞光感應投射燈ODSEFL30D/65K")
-                p_code = st.text_input("掃碼料號（英數字）", placeholder="例如：JEODSEFL30")
-                p_page = st.text_input("型錄頁碼 / 備註", placeholder="例如：型錄 P.11-26")
-                p_img_url = st.text_input("圖片網址（與下方上傳二擇一）", placeholder="https://...")
-                p_img_file = st.file_uploader("或直接上傳產品照片", type=["png", "jpg", "jpeg", "webp"])
+                p_page = st.text_input("型錄頁碼 / 備註（選填）", placeholder="例如：型錄 P.11-26")
+                p_img_url = st.text_input("產品圖片網址（與下方上傳二擇一）", placeholder="https://...")
+                p_img_file = st.file_uploader("或上傳產品外觀照片", type=["png", "jpg", "jpeg", "webp"])
+                st.markdown("---")
+                p_barcode_file = st.file_uploader("📤 上傳現成條碼圖片（推薦）", type=["png", "jpg", "jpeg", "webp"])
+                p_code = st.text_input("或輸入條碼料號（若未上傳條碼圖則自動生成）", placeholder="例如：JEODSEFL30")
 
                 if st.form_submit_button("💾 新增產品", type="primary", use_container_width=True):
-                    if p_name.strip() and p_code.strip():
+                    if p_name.strip():
                         final_img = p_img_url.strip()
                         if p_img_file is not None:
                             final_img = image_file_to_base64(p_img_file)
+                        final_bar_img = ""
+                        if p_barcode_file is not None:
+                            final_bar_img = image_file_to_base64(p_barcode_file, max_size=700)
+
                         target_id = cat_options[target_cat_name]
                         for c in st.session_state.catalog["categories"]:
                             if c["id"] == target_id:
@@ -306,12 +345,13 @@ with st.sidebar:
                                     "page": p_page.strip(),
                                     "aliases": "",
                                     "image": final_img,
+                                    "barcode_image": final_bar_img,
                                     "fav": False
                                 })
                         st.success("已成功新增產品！")
                         st.rerun()
                     else:
-                        st.error("請務必填寫「產品名稱」與「掃碼料號」！")
+                        st.error("請務必填寫「產品名稱」！")
 
     st.divider()
     st.subheader("📥 匯入原網站資料 / 備份還原")
@@ -342,6 +382,7 @@ with st.sidebar:
 
     st.divider()
     st.subheader("📤 下載最新備份檔")
+    st.caption("上傳條碼或更新照片後，請下載備份檔保存。")
     backup_json = json.dumps(st.session_state.catalog, ensure_ascii=False, indent=2)
     st.download_button(
         label="💾 下載型錄條碼備份 (.json)",
@@ -365,10 +406,7 @@ def render_product_grid(products, cat_id, cat_title, key_prefix=""):
         with cols[idx % 3]:
             with st.container(border=True):
                 if prod.get("image"):
-                    try:
-                        st.image(prod["image"], use_container_width=True)
-                    except Exception:
-                        st.markdown("<div style='height:140px;background:#f1f5f9;display:flex;align-items:center;justify-content:center;color:#94a3b8;border-radius:6px;'>圖片路徑需更新</div>", unsafe_allow_html=True)
+                    st.image(prod["image"], use_container_width=True)
                 else:
                     st.markdown("<div style='height:140px;background:#f1f5f9;display:flex;align-items:center;justify-content:center;color:#94a3b8;border-radius:6px;'>尚無產品圖片</div>", unsafe_allow_html=True)
 
@@ -376,42 +414,51 @@ def render_product_grid(products, cat_id, cat_title, key_prefix=""):
                 meta_html = ""
                 if prod.get("page"):
                     meta_html += f"<span class='page-tag'>{prod['page']}</span> "
-                meta_html += f"<span class='code-tag'>{prod['code']}</span>"
+                if prod.get("barcode_image"):
+                    meta_html += "<span class='barcode-ready-tag'>✅ 已附條碼圖</span> "
+                elif prod.get("code"):
+                    meta_html += f"<span class='code-tag'>{prod['code']}</span>"
                 st.markdown(meta_html, unsafe_allow_html=True)
 
                 if prod.get("aliases"):
-                    st.caption(f"相關款式：{prod['aliases'][:45]}{'...' if len(prod['aliases']) > 45 else ''}")
+                    st.caption(f"相關款式：{prod['aliases'][:40]}{'...' if len(prod['aliases']) > 40 else ''}")
                 else:
                     st.write("")
 
-                b_col1, b_col2 = st.columns([3, 1])
-                with b_col1:
-                    if st.button("▌│█│▌ 放大看圖與掃碼", key=f"{key_prefix}_scan_{cat_id}_{prod['id']}", type="primary", use_container_width=True):
-                        show_scan_dialog(prod, cat_title)
-                with b_col2:
-                    star_label = "⭐" if prod.get("fav") else "☆"
-                    if st.button(star_label, key=f"{key_prefix}_fav_{cat_id}_{prod['id']}", help="加入/移除常用項目", use_container_width=True):
-                        prod["fav"] = not prod.get("fav", False)
-                        st.rerun()
+                if st.button("🔍 檢視與掃碼", key=f"{key_prefix}_scan_{cat_id}_{prod['id']}", type="primary", use_container_width=True):
+                    show_scan_dialog(prod, cat_title)
+
+                star_text = "⭐ 已加入常用" if prod.get("fav") else "☆ 加入常用"
+                if st.button(star_text, key=f"{key_prefix}_fav_{cat_id}_{prod['id']}", use_container_width=True):
+                    prod["fav"] = not prod.get("fav", False)
+                    st.rerun()
 
                 if edit_mode and key_prefix != "fav":
-                    with st.expander("✏️ 更換圖片 / 修改條碼"):
+                    with st.expander("✏️ 編輯圖與條碼"):
                         new_name = st.text_input("產品名稱", value=prod["name"], key=f"en_{prod['id']}")
-                        new_code = st.text_input("掃碼料號", value=prod["code"], key=f"ec_{prod['id']}")
                         new_page = st.text_input("頁碼標籤", value=prod.get("page", ""), key=f"ep_{prod['id']}")
-                        new_url = st.text_input("更換圖片網址", value=prod.get("image", ""), key=f"eu_{prod['id']}")
-                        new_file = st.file_uploader("或重新上傳照片", type=["png", "jpg", "jpeg", "webp"], key=f"ef_{prod['id']}")
+                        new_url = st.text_input("產品圖片網址", value=prod.get("image", ""), key=f"eu_{prod['id']}")
+                        new_file = st.file_uploader("或重新上傳產品照片", type=["png", "jpg", "jpeg", "webp"], key=f"ef_{prod['id']}")
+                        st.markdown("---")
+                        new_bar_file = st.file_uploader("📤 上傳/更換現成條碼圖片", type=["png", "jpg", "jpeg", "webp"], key=f"ebf_{prod['id']}")
+                        new_code = st.text_input("或輸入條碼料號（備用）", value=prod.get("code", ""), key=f"ec_{prod['id']}")
+
+                        if prod.get("barcode_image"):
+                            if st.checkbox("移除目前已上傳的條碼圖片", key=f"rm_bar_{prod['id']}"):
+                                prod["barcode_image"] = ""
 
                         c_save, c_del = st.columns(2)
                         with c_save:
-                            if st.button("💾 儲存修改", key=f"save_{prod['id']}", use_container_width=True):
+                            if st.button("💾 儲存", key=f"save_{prod['id']}", use_container_width=True):
                                 prod["name"] = new_name.strip()
-                                prod["code"] = new_code.strip()
                                 prod["page"] = new_page.strip()
+                                prod["code"] = new_code.strip()
                                 if new_file is not None:
                                     prod["image"] = image_file_to_base64(new_file)
                                 else:
                                     prod["image"] = new_url.strip()
+                                if new_bar_file is not None:
+                                    prod["barcode_image"] = image_file_to_base64(new_bar_file, max_size=700)
                                 st.rerun()
                         with c_del:
                             if st.button("🗑️ 刪除", key=f"del_{prod['id']}", use_container_width=True):
@@ -425,7 +472,7 @@ for cat in st.session_state.catalog["categories"]:
         p for p in cat["products"]
         if not keyword or (
             keyword in p["name"].lower() or
-            keyword in p["code"].lower() or
+            keyword in p.get("code", "").lower() or
             keyword in p.get("page", "").lower() or
             keyword in p.get("aliases", "").lower() or
             keyword in cat["title"].lower()
@@ -468,14 +515,10 @@ if not keyword:
                 with cols[idx % 3]:
                     with st.container(border=True):
                         if prod.get("image"):
-                            try:
-                                st.image(prod["image"], use_container_width=True)
-                            except Exception:
-                                pass
+                            st.image(prod["image"], use_container_width=True)
                         st.markdown(f"**{prod['name']}**")
-                        st.markdown(f"<span class='code-tag'>{prod['code']}</span>", unsafe_allow_html=True)
                         st.write("")
-                        if st.button("▌│█│▌ 放大看圖與掃碼", key=f"fav_scan_{prod['id']}", type="primary", use_container_width=True):
+                        if st.button("🔍 檢視與掃碼", key=f"fav_scan_{prod['id']}", type="primary", use_container_width=True):
                             show_scan_dialog(prod, c_title)
         else:
-            st.caption("點擊任一產品下方的「☆」星號，即可將常用產品收藏至此處快速掃碼。")
+            st.caption("點擊任一產品下方的「☆ 加入常用」，即可將常用產品收藏至此處快速掃碼。")
