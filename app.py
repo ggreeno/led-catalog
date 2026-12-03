@@ -210,6 +210,23 @@ def parse_legacy_catalog_json(raw_json):
         "company_name": st.session_state.catalog.get("company_name", "福佳企業行"),
         "categories": final_cats
     }
+# 自動讀取 GitHub 倉庫內的 catalog_data.json（讓手機與電腦都能直接顯示圖片）
+if "loaded_from_github" not in st.session_state:
+    import os
+    if os.path.exists("catalog_data.json"):
+        try:
+            with open("catalog_data.json", "r", encoding="utf-8") as f:
+                disk_data = json.load(f)
+            if "scripts" in disk_data:
+                converted = parse_legacy_catalog_json(disk_data)
+                if converted and converted["categories"]:
+                    st.session_state.catalog = converted
+            elif "categories" in disk_data:
+                st.session_state.catalog = disk_data
+        except Exception:
+            pass
+    st.session_state.loaded_from_github = True
+
 
 def generate_barcode_image(code_text):
     if not code_text or not code_text.strip():
